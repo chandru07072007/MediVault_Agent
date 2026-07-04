@@ -74,32 +74,69 @@ This document includes both implemented functionality and roadmap items.
 ### 2.1 Healthcare Upload Challenges
 
 #### Current System Limitations
-```
-Traditional Web Upload Flow:
-┌─────────────────┐
-│ User selects    │
-│ 3GB MRI file    │
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐     PROBLEM: Browser uploads
-│ Browser begins  │     entire file at once
-│ single upload   │
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐     PROBLEM: Network interruption
-│ Network fails   │     at 1.5GB mark
-│ (WiFi dropout)  │
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐     PROBLEM: No recovery
-│ Upload fails    │     mechanism, entire
-│ Restart needed  │     file lost
-└─────────────────┘
+```mermaid
+flowchart TD
+
+A([User Selects<br/>3GB MRI File])
+
+A --> B[Single HTTP Upload]
+
+B --> C{{Network Interrupted}}
+
+C -->|Connection Lost| D[Upload Failed]
+
+D --> E([Restart Upload from 0%])
+
+B -.-> N1["Browser uploads the entire file as one request"]
+C -.-> N2["Connection drops at 1.5GB"]
+D -.-> N3["No resume support → Data transfer lost"]
+
+classDef problem fill:#ffe6e6,stroke:#d9534f,color:#000;
+class N1,N2,N3 problem;
 ```
 
+```mermaid
+flowchart LR
+
+    U[User / Hospital Staff]
+
+    subgraph Frontend
+        R[React Dashboard]
+        C[5MB File Chunking]
+        P[Progress Tracker]
+    end
+
+    subgraph Backend
+        F[FastAPI Server]
+        A[JWT Authentication]
+        S[Multipart Upload Manager]
+        DB[(MongoDB Atlas)]
+    end
+
+    subgraph AWS
+        PS[Pre-Signed URLs]
+        S3[(AWS S3 Multipart Storage)]
+        KMS[AWS KMS Encryption]
+        CW[CloudWatch Logs]
+    end
+
+    subgraph AI
+        ML[AI Validation & Retry Prediction]
+    end
+
+    U --> R
+    R --> C
+    C --> F
+    F --> A
+    A --> S
+    S --> PS
+    PS --> S3
+    S3 --> KMS
+    S --> DB
+    S3 --> ML
+    ML --> CW
+    ML --> R
+```
 ### 2.2 Specific Problem Categories
 
 #### A. Network Reliability Issues
@@ -127,24 +164,51 @@ Traditional Web Upload Flow:
 - **Audit Trail:** No logging of who uploaded what/when
 
 ### 2.3 Impact on Healthcare Operations
-```
-Scenario: Hospital MRI Department
 
-Without MediVault:
-Upload 3GB MRI scan → 30 min upload time
-Network fails at 2.5GB → Complete restart
-After 3 failed attempts → Manual intervention needed
-Total Time Cost: 2+ hours
-Radiologist waiting: Delayed diagnosis
-Patient Impact: Delayed treatment
+```mermaid
+flowchart LR
 
-With MediVault:
-Upload 3GB MRI scan → 15 min parallel chunks
-Network fails at 2.5GB → Resume from chunk 251
-Auto-retry failed chunks → 99.5% success
-Total Time Cost: 16 minutes
-Radiologist waiting: Immediate access
-Patient Impact: Faster treatment pathway
+subgraph Traditional["Without MediVault"]
+A1[Upload 3GB MRI Scan]
+--> A2[30 Minutes Upload]
+
+A2 --> A3[Network Failure at 2.5GB]
+
+A3 --> A4[Restart Entire Upload]
+
+A4 --> A5[Three Failed Attempts]
+
+A5 --> A6[Manual Intervention]
+
+A6 --> A7[Total Time: 2+ Hours]
+
+A7 --> A8[Delayed Diagnosis]
+
+A8 --> A9[Delayed Patient Treatment]
+end
+
+subgraph MediVault["With MediVault"]
+B1[Upload 3GB MRI Scan]
+--> B2[Parallel Chunk Upload]
+
+B2 --> B3[15 Minutes Upload]
+
+B3 --> B4[Network Failure at 2.5GB]
+
+B4 --> B5[Resume from Chunk 251]
+
+B5 --> B6[Automatic Retry]
+
+B6 --> B7[99.5% Upload Success]
+
+B7 --> B8[Total Time: 16 Minutes]
+
+B8 --> B9[Immediate Radiologist Access]
+
+B9 --> B10[Faster Patient Treatment]
+end
+
+Traditional -. Comparison .-> MediVault
 ```
 
 ### 2.4 Market Analysis
@@ -159,51 +223,72 @@ Patient Impact: Faster treatment pathway
 
 ### 3.1 High-Level Architecture
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    MEDIVAULT SYSTEM                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  ┌──────────────┐         ┌──────────────┐                │
-│  │   FRONTEND   │         │   BACKEND    │                │
-│  │   (React.js) │◄───────►│  (FastAPI)   │                │
-│  │              │         │              │                │
-│  │ • File picker│         │ • Auth       │                │
-│  │ • Chunking   │         │ • URL Gen    │                │
-│  │ • Progress   │         │ • Validation │                │
-│  │ • Resume     │         │ • Metadata   │                │
-│  └──────────────┘         └──────────────┘                │
-│         │                         │                        │
-│         └─────────┬───────────────┘                        │
-│                   │                                        │
-│         ┌─────────▼──────────┐                            │
-│         │   AWS SERVICES     │                            │
-│         ├────────────────────┤                            │
-│         │ • S3 (Multipart)   │◄──── Direct Upload        │
-│         │ • IAM (Access)     │      Per Chunk             │
-│         │ • KMS (Encrypt)    │                            │
-│         │ • CloudWatch (Log) │                            │
-│         └─────────┬──────────┘                            │
-│                   │                                        │
-│         ┌─────────▼──────────┐                            │
-│         │   STORAGE & DB     │                            │
-│         ├────────────────────┤                            │
-│         │ • S3 Bucket        │                            │
-│         │ • MongoDB Atlas    │                            │
-│         │ • Audit Logs       │                            │
-│         └────────────────────┘                            │
-│                                                             │
-│  ┌─────────────────────────────────────┐                 │
-│  │    AI/ML SERVICES (TensorFlow)      │                 │
-│  ├─────────────────────────────────────┤                 │
-│  │ • Format Validation (DICOM check)   │                 │
-│  │ • Anomaly Detection (failure pred)  │                 │
-│  │ • Bandwidth Prediction              │                 │
-│  └─────────────────────────────────────┘                 │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+```mermaid
+flowchart TB
 
+User([Hospital User])
+
+subgraph Frontend
+    React[React Dashboard]
+    Chunk[Chunk Manager]
+    Progress[Progress Monitor]
+end
+
+subgraph Backend
+    API[FastAPI API]
+    Auth[JWT Authentication]
+    URL[Pre-Signed URL Generator]
+    Meta[Metadata Service]
+end
+
+subgraph AWS
+    S3[S3 Multipart Upload]
+    IAM[IAM]
+    KMS[KMS Encryption]
+    Logs[CloudWatch]
+end
+
+subgraph Storage
+    Bucket[(S3 Bucket)]
+    Mongo[(MongoDB Atlas)]
+    Audit[(Audit Logs)]
+end
+
+subgraph AI
+    Validate[DICOM Validation]
+    Predict[Failure Prediction]
+    Bandwidth[Bandwidth Prediction]
+end
+
+User --> React
+
+React --> Chunk
+Chunk --> API
+
+API --> Auth
+API --> URL
+API --> Meta
+
+Chunk --> S3
+
+URL --> S3
+
+S3 --> Bucket
+Meta --> Mongo
+Meta --> Audit
+
+Bucket --> Validate
+Mongo --> Predict
+Predict --> Bandwidth
+
+Validate --> React
+Predict --> API
+
+Logs --> API
+S3 --> Logs
+IAM --> S3
+KMS --> S3
+```
 ### 3.2 Key Design Principles
 
 1. **Zero Credential Exposure:** AWS keys never in frontend
@@ -451,6 +536,54 @@ User Action: Select File (3GB MRI scan)
 │ "Ready. Uploading 600 chunks"  │
 └────────────────────────────────┘
 ```
+```mermaid
+flowchart LR
+
+subgraph User
+A[Select 3GB MRI File]
+end
+
+subgraph Frontend
+B[Load File]
+C[Read Metadata & MD5]
+D[Split into 600 Chunks]
+E[JWT Authentication]
+F[POST Initiate Upload]
+J[Ready to Upload]
+end
+
+subgraph Backend
+G[Validate Request]
+H[Create Multipart Upload]
+I[Generate 600 Pre-Signed URLs]
+K[Store Upload Session]
+end
+
+subgraph AWS
+S3[(AWS S3)]
+end
+
+subgraph Database
+DB[(MongoDB Atlas)]
+end
+
+A --> B
+B --> C
+C --> D
+D --> E
+E --> F
+
+F --> G
+G --> H
+
+H --> S3
+H --> I
+
+I --> K
+K --> DB
+
+K --> J
+```
 
 #### Workflow 2: Parallel Chunk Upload
 
@@ -507,69 +640,165 @@ Frontend: Begin Parallel Upload
 
 Final: All 600 chunks uploaded with verification
 ```
+```mermaid
+flowchart LR
 
+subgraph Frontend
+A[Start Upload]
+B[Split into 600 Chunks]
+C[Upload 5 Chunks in Parallel]
+D[Retry Failed Chunk]
+E[Queue Next Batch]
+F[Update Progress]
+end
+
+subgraph AWS_S3
+G[Multipart Upload]
+H{Upload Status}
+end
+
+subgraph Results
+I[Chunk 1 ✅]
+J[Chunk 2 ✅]
+K[Chunk 3 ❌ Timeout]
+L[Chunk 4 ✅]
+M[Chunk 5 ✅]
+N[Retry Success ✅]
+end
+
+A --> B
+B --> C
+
+C --> G
+
+G --> H
+
+H --> I
+H --> J
+H --> K
+H --> L
+H --> M
+
+K --> D
+D --> N
+
+I --> E
+J --> E
+L --> E
+M --> E
+N --> E
+
+E --> F
+
+F --> C
+
+F --> O([All 600 Chunks Uploaded])
+
+O --> P([Upload Verification Complete])
+```
 #### Workflow 3: Failure Detection & Recovery
 
-```
-Scenario: Network Fails at Chunk 320/600
-     │
-     ▼
-┌──────────────────────────────────────┐
-│ Upload In Progress (54% complete)    │
-│ 320 chunks uploaded, 280 remaining   │
-└──────────┬───────────────────────────┘
-           │
-           ▼
-┌──────────────────────────────────────┐
-│ Network Interruption Detected        │
-│ • No response from S3 for 30 seconds │
-│ • Timeout on Chunk 321               │
-└──────────┬───────────────────────────┘
-           │
-           ▼
-┌──────────────────────────────────────┐
-│ AI Anomaly Detection Triggered       │
-│ • Pattern: Network timeout           │
-│ • Frequency: First in this session   │
-│ • Recommendation: Exponential backoff│
-│ • Wait time: 4 seconds               │
-└──────────┬───────────────────────────┘
-           │
-           ▼
-┌──────────────────────────────────────┐
-│ Auto-Retry Logic Engaged             │
-│ • Wait 4 seconds                     │
-│ • Retry Chunk 321                    │
-│ • Adjust: Reduce parallel threads    │
-│   from 5 to 3 (network healing)      │
-└──────────┬───────────────────────────┘
-           │
-           ▼
-┌──────────────────────────────────────┐
-│ Chunk 321 Retry Success              │
-│ • Upload succeeds                    │
-│ • ETag validated                     │
-│ • Resume normal pace                 │
-└──────────┬───────────────────────────┘
-           │
-           ▼
-┌──────────────────────────────────────┐
-│ Continue Remaining Chunks (279)      │
-│ Upload Chunk 322, 323, 324, 325...   │
-│ Progress: 321/600 (53.5%)            │
-│ ETA: 10 mins remaining               │
-└──────────┬───────────────────────────┘
-           │
-           ▼
-[Continue until all 600 chunks complete]
 
-User Perspective:
-- Sees pause (2 seconds) - "Retrying..."
-- Brief notification: "Network recovered"
-- Resumes automatically, no intervention
-- Final: "Upload complete!"
-```
 
+```mermaid
+%%{init: {
+  "theme": "default",
+  "flowchart": {
+    "useMaxWidth": true,
+    "nodeSpacing": 70,
+    "rankSpacing": 90
+  }
+}}%%
+
+flowchart TD
+
+A([Network Failure at Chunk 320 / 600])
+
+A --> B["Upload Progress
+320 Chunks Uploaded
+280 Remaining
+54% Complete"]
+
+B --> C["Network Interruption Detected
+• No S3 Response (30s)
+• Chunk 321 Timeout"]
+
+C --> D["AI Anomaly Detection
+• Network Timeout
+• Exponential Backoff
+• Wait 4 Seconds"]
+
+D --> E["Auto Retry Logic
+• Retry Chunk 321
+• Reduce Parallel Uploads
+5 → 3 Threads"]
+
+E --> F{"Retry Successful?"}
+
+F -->|Yes| G["Chunk 321 Uploaded
+ETag Verified"]
+
+F -->|No| H["Retry Again"]
+
+H --> E
+
+G --> I["Continue Upload
+Chunks 322–600"]
+
+I --> J["Progress Updated
+321/600
+ETA: 10 Minutes"]
+
+J --> K([Upload Complete])
+
+K --> L["User Notification
+Retrying...
+Network Recovered
+Upload Complete"]
+```
+```mermaid
+flowchart LR
+
+subgraph Upload
+A[Upload in Progress<br/>320 / 600 Chunks]
+end
+
+subgraph Detection
+B[Network Timeout]
+C[AI Failure Detection]
+end
+
+subgraph Recovery
+D[Exponential Backoff]
+E[Retry Chunk 321]
+F[Reduce Parallel Uploads<br/>5 → 3]
+end
+
+subgraph Verification
+G{Retry Success?}
+H[Validate ETag]
+end
+
+subgraph Resume
+I[Resume Upload]
+J[Continue Remaining Chunks]
+K[Upload Complete]
+end
+
+A --> B
+B --> C
+C --> D
+D --> E
+E --> F
+F --> G
+
+G -->|Success| H
+G -->|Retry Again| D
+
+H --> I
+I --> J
+J --> K
+```
 #### Workflow 4: File Assembly & Verification
 
 ```
