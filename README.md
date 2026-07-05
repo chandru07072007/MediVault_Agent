@@ -17,6 +17,9 @@ MediPack AI evolved from the MediVault file upload system to provide healthcare 
 - [7. Installation & Setup](#7-installation--setup)
 - [8. Running the Application](#8-running-the-application)
 - [9. Verification & Testing](#9-verification--testing)
+ ## 📘 Documentation
+
+[![View Documentation](https://img.shields.io/badge/📘%20View%20Documentation-0A66C2?style=for-the-badge)](medivault_complete_documentation.md)
 
 ---
 
