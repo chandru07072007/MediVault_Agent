@@ -935,44 +935,48 @@ All 600 Chunks Uploaded Successfully
 ```
 
 #### Message Flow Sequence
+```mermaid
+sequenceDiagram
 
-```
-FRONTEND                          BACKEND
-   │                                │
-   │─── POST /api/initiate ────────►│
-   │    (file metadata)             │
-   │                                │ Validate JWT
-   │                                │ Check file size
-   │                                │ Create S3 session
-   │                                │ Generate URLs
-   │◄─── Response 200 OK ──────────│
-   │    (600 pre-signed URLs,      │
-   │     uploadId, session state)  │
-   │                                │
-   │─── PUT (Chunk 1 binary) ──────►S3
-   │    (Direct to S3, bypass BE)   │
-   │    Header: X-Amz-Algorithm    │
-   │    Header: X-Amz-Signature    │
-   │                                │
-   │◄─── 200 OK (ETag) ────────────│
-   │    (S3 response, direct)       │
-   │                                │
-   │─── PUT (Chunk 2 binary) ──────►S3
-   │─── PUT (Chunk 3 binary) ──────►S3
-   │─── PUT (Chunk 4 binary) ──────►S3
-   │─── PUT (Chunk 5 binary) ──────►S3
-   │                                │
-   │    [Parallel uploads,          │
-   │     concurrent responses]      │
-   │                                │
-   │─── POST /api/complete ────────►│
-   │    (all ETags, uploadId)       │
-   │                                │ Validate ETags
-   │                                │ S3 complete-upload
-   │                                │ Update DB
-   │◄─── 200 OK (completion) ─────│
-   │    (file location, status)     │
-   │                                │
+participant Frontend
+participant Backend
+participant S3 as AWS S3
+
+Frontend->>Backend: POST /api/initiate-upload\n(File Metadata)
+
+Backend->>Backend: Validate JWT
+Backend->>Backend: Validate File Size
+Backend->>S3: Create Multipart Upload
+S3-->>Backend: Upload ID
+
+Backend->>S3: Generate 600 Pre-Signed URLs
+S3-->>Backend: URLs Generated
+
+Backend-->>Frontend: 200 OK\n(Upload ID + URLs)
+
+par Parallel Uploads
+    Frontend->>S3: PUT Chunk 1
+    and
+    Frontend->>S3: PUT Chunk 2
+    and
+    Frontend->>S3: PUT Chunk 3
+    and
+    Frontend->>S3: PUT Chunk 4
+    and
+    Frontend->>S3: PUT Chunk 5
+end
+
+S3-->>Frontend: ETags for Uploaded Chunks
+
+Frontend->>Backend: POST /api/complete-upload\n(Upload ID + ETags)
+
+Backend->>Backend: Validate ETags
+Backend->>S3: Complete Multipart Upload
+S3-->>Backend: File Assembled
+
+Backend->>Backend: Update MongoDB
+
+Backend-->>Frontend: 200 OK\n(File Uploaded Successfully)
 ```
 
 ### 6.2 Backend → AWS Communication
@@ -1041,6 +1045,37 @@ Response:
   - Key: uploads/user123/xyz789.dcm
   - ETag: "3abb..." (final combined ETag)
   - Size: 3000000000 bytes
+```
+
+
+```mermaid
+sequenceDiagram
+
+participant Backend
+participant S3 as AWS S3
+
+%% Call 1 - Initiate Multipart Upload
+Backend->>S3: POST CreateMultipartUpload
+Note right of Backend: Bucket: medical-files<br/>Key: uploads/user123/xyz789.dcm<br/>Encryption: AES-256<br/>Metadata: userId, scanType
+
+S3-->>Backend: UploadId = xyz789
+
+%% Call 2 - Generate Pre-Signed URLs
+Backend->>S3: Generate 600 Pre-Signed URLs
+Note right of Backend: PartNumber: 1-600<br/>Expires: 900 sec<br/>Algorithm: AWS4-HMAC-SHA256
+
+S3-->>Backend: 600 Secure Upload URLs
+
+%% Call 3 - Complete Multipart Upload
+Backend->>S3: POST CompleteMultipartUpload
+Note right of Backend: UploadId: xyz789<br/>600 Parts + ETags
+
+S3->>S3: Assemble File
+S3->>S3: Validate Integrity
+S3->>S3: Store Object
+
+S3-->>Backend: Upload Completed
+Note left of S3: Final ETag<br/>Object Location<br/>File Size: 3GB
 ```
 
 ### 6.3 Database Schema & Relationships
@@ -1249,6 +1284,104 @@ Collection: audit_logs
 │                                                         │
 └─────────────────────────────────────────────────────────┘
 ```
+```mermaid
+%%{init:{
+  "theme":"base",
+  "flowchart":{
+    "useMaxWidth":true,
+    "curve":"basis",
+    "nodeSpacing":80,
+    "rankSpacing":90
+  }
+}}%%
+
+flowchart TB
+
+subgraph AWS["AWS Account"]
+
+    %% Storage Layer
+    subgraph Storage["S3 Storage Layer"]
+        Bucket["S3 Bucket
+medical-files"]
+
+        Uploads["uploads/"]
+        Archive["archives/
+Glacier Lifecycle"]
+
+        Bucket --> Uploads
+        Bucket --> Archive
+
+        Bucket --> V["Versioning Enabled"]
+        Bucket --> E["AES-256 Encryption"]
+        Bucket --> P["Public Access Blocked"]
+        Bucket --> L["Lifecycle Policy"]
+    end
+
+    %% IAM
+    subgraph IAM["Identity & Access Management"]
+
+        Backend["Backend IAM Role"]
+
+        Backend --> S31["PutObject"]
+        Backend --> S32["GetObject"]
+        Backend --> S33["DeleteObject"]
+        Backend --> S34["ListBucket"]
+        Backend --> S35["AbortMultipartUpload"]
+
+        Frontend["Frontend Role"]
+
+        Frontend --> URL["Pre-Signed URLs"]
+        Frontend --> STS["Temporary STS Token"]
+    end
+
+    %% KMS
+    subgraph KMS["AWS Key Management Service"]
+
+        Key["KMS Key"]
+
+        Key --> Alias["Alias"]
+        Key --> Rotation["Annual Rotation"]
+        Key --> Permission["Backend Access"]
+        Key --> Encrypt["SSE-KMS Encryption"]
+
+    end
+
+    %% CloudWatch
+    subgraph CW["CloudWatch"]
+
+        Metrics["Performance Metrics"]
+
+        Alarm["Alerts"]
+
+        Logs["Application Logs"]
+
+    end
+
+    %% CloudTrail
+    subgraph Trail["CloudTrail"]
+
+        Events["API Events"]
+
+        Audit["Audit Logs"]
+
+        Athena["Athena Queries"]
+
+    end
+
+end
+
+Backend --> Bucket
+
+Key --> Bucket
+
+Bucket --> Metrics
+
+Logs --> Metrics
+
+Events --> Audit
+
+Audit --> Athena
+```
 
 ### 7.2 S3 Multipart Upload Specification
 
@@ -1398,6 +1531,46 @@ Config:
 ├─ aws_config.py (AWS credentials)
 ├─ db_config.py (DB connection)
 └─ logging_config.py (structured logs)
+```
+```mermaid
+flowchart TB
+
+A["FastAPI Backend"]
+
+A --> B["main.py"]
+A --> C["Routers"]
+A --> D["Services"]
+A --> E["Database"]
+A --> F["Security"]
+A --> G["Configuration"]
+
+B --> B1["App Initialization"]
+B --> B2["CORS"]
+B --> B3["Middleware"]
+B --> B4["Exception Handlers"]
+
+C --> C1["Authentication APIs"]
+C --> C2["Upload APIs"]
+C --> C3["File APIs"]
+C --> C4["Admin APIs"]
+
+D --> D1["S3 Service"]
+D --> D2["Authentication Service"]
+D --> D3["Validation Service"]
+D --> D4["AI Service"]
+
+E --> E1["SQLAlchemy Models"]
+E --> E2["MongoDB Client"]
+
+F --> F1["JWT Handler"]
+F --> F2["Encryption"]
+F --> F3["Rate Limiter"]
+F --> F4["CSRF Protection"]
+
+G --> G1["Settings"]
+G --> G2["AWS Config"]
+G --> G3["Database Config"]
+G --> G4["Logging Config"]
 ```
 
 ### 8.2 API Endpoint Specifications
@@ -1895,7 +2068,58 @@ Compare:
   Our parallel:     15 minutes
   Speedup:          2X faster
 ```
+```mermaid
+flowchart TD
 
+A([Upload Queue<br/>600 Chunks])
+
+A --> B["Parallel Upload Manager"]
+
+B --> W1["Worker 1<br/>Chunk 1 (5 MB)"]
+B --> W2["Worker 2<br/>Chunk 2 (5 MB)"]
+B --> W3["Worker 3<br/>Chunk 3 (5 MB)"]
+B --> W4["Worker 4<br/>Chunk 4 (5 MB)"]
+B --> W5["Worker 5<br/>Chunk 5 (5 MB)"]
+
+W1 --> S3[(AWS S3 Multipart Upload)]
+W2 --> S3
+W3 --> S3
+W4 --> S3
+W5 --> S3
+
+S3 --> C["Batch Completed<br/>≈5 Seconds"]
+
+C --> N["Assign Next Batch<br/>Chunks 6–10"]
+
+N --> B
+
+B -. Repeat Until All 600 Chunks Uploaded .-> F
+
+F([Upload Complete])
+
+F --> G["Backend Validation"]
+
+G --> H["Total Time<br/>≈15 Minutes"]
+
+H --> I["Performance<br/>2× Faster"]
+
+classDef start fill:#1565C0,color:#ffffff,stroke:#0D47A1,stroke-width:2px;
+classDef process fill:#E3F2FD,stroke:#1976D2,stroke-width:2px;
+classDef aws fill:#FFF3E0,stroke:#FB8C00,stroke-width:2px;
+classDef finish fill:#2E7D32,color:#ffffff,stroke:#1B5E20,stroke-width:2px;
+
+class A start;
+class B,W1,W2,W3,W4,W5,C,N,G,H,I process;
+class S3 aws;
+class F finish;
+```
+```mermaid
+xychart-beta
+    title "Upload Performance Comparison"
+    x-axis ["Traditional Upload","MediVault Parallel Upload"]
+    y-axis "Minutes" 0 --> 35
+    bar [30,15]
+```
 ---
 
 ## 10. CHUNKING STRATEGY & OPTIMIZATION
@@ -1921,6 +2145,31 @@ Our Choice: 5MB
 ├─ Failure resilience: Excellent
 ├─ Memory overhead: Negligible
 └─ User experience: Fast enough
+```
+```mermaid
+flowchart LR
+
+A["1 MB<br/>3000 Chunks<br/>High Retry Cost"] --> F
+B["2 MB<br/>1500 Chunks<br/>High Retry Cost"] --> F
+C["5 MB<br/>600 Chunks<br/>Optimal Choice"] --> F
+D["10 MB<br/>300 Chunks<br/>Higher Memory"] --> F
+E["50 MB<br/>60 Chunks<br/>High Memory Usage"] --> F
+
+F["Chunk Size Evaluation"]
+
+F --> G["Balanced Performance"]
+
+G --> H["Low S3 Request Cost"]
+
+G --> I["Good Bandwidth Utilization"]
+
+G --> J["Excellent Failure Recovery"]
+
+G --> K["Low Memory Overhead"]
+
+G --> L["Fast User Experience"]
+
+L --> M([Selected Chunk Size: 5 MB])
 ```
 
 ### 10.2 Adaptive Chunking Algorithm
@@ -1961,7 +2210,44 @@ Example:
   User on 10 Mbps connection:
   └─ Chunk size = 10 × 5 = 50 Mbps × 0.1 = 5MB ✓
 ```
+```mermaid
+flowchart LR
 
+A["Input
+File Size
+Bandwidth
+Device"]
+
+A --> B["Measure Network"]
+
+B --> C["Estimate Upload Speed"]
+
+C --> D["Calculate
+Optimal Chunk Size"]
+
+D --> E{"Device"}
+
+E -->|Mobile| F["3 MB"]
+E -->|Desktop| G["5 MB"]
+E -->|Tablet| H["5 MB"]
+
+F --> I["Memory Check"]
+G --> I
+H --> I
+
+I --> J["Final Selection
+5 MB Standard"]
+
+J --> K([Begin Upload])
+```
+Chunk Size = Average Upload Bandwidth × Retry Window
+
+Example:
+Average Upload Speed = 10 Mbps
+Retry Window = 5 seconds
+
+Chunk Size ≈ 10 × 5 × 0.1
+≈ 5 MB
 ### 10.3 Compression & Optimization
 
 ```
@@ -2310,49 +2596,59 @@ Requirement 6: Business Associate Agreement
 HIPAA-Compliant Architecture:
 ```
 
-┌──────────────────────────────────────┐
-│    HIPAA-Compliant MediVault         │
-├──────────────────────────────────────┤
-│                                      │
-│  ┌─────────────────────────────┐    │
-│  │  React Frontend (HTTPS)     │    │
-│  │  No PHI stored locally      │    │
-│  │  Secure token management   │    │
-│  └─────────────────────────────┘    │
-│           │                          │
-│           ▼                          │
-│  ┌─────────────────────────────┐    │
-│  │  FastAPI Backend (VPC)      │    │
-│  │  • JWT authentication       │    │
-│  │  • RBAC authorization       │    │
-│  │  • Audit logging            │    │
-│  │  • IP whitelisting          │    │
-│  └─────────────────────────────┘    │
-│           │                          │
-│  ┌────────┴────────┐                │
-│  │                 │                 │
-│  ▼                 ▼                 │
-│  ┌──────────┐  ┌──────────────┐    │
-│  │AWS KMS   │  │AWS S3        │    │
-│  │Encrypt   │  │AES-256       │    │
-│  │Keys      │  │Encrypted     │    │
-│  └──────────┘  │Multipart     │    │
-│  ┌──────────┐  │Upload        │    │
-│  │CloudTrail│  └──────────────┘    │
-│  │Audit Log │  ┌──────────────┐    │
-│  │All calls │  │MongoDB Atlas │    │
-│  │Stored    │  │Metadata      │    │
-│  └──────────┘  │Encrypted     │    │
-│                 │Connections   │    │
-│                 └──────────────┘    │
-│                                      │
-│  CloudWatch Monitoring                │
-│  ├─ Real-time alerts                 │
-│  ├─ Performance metrics              │
-│  └─ Security events                  │
-│                                      │
-└──────────────────────────────────────┘
 
+```
+```
+
+```mermaid
+flowchart LR
+
+User["Hospital User"]
+
+subgraph Frontend
+FE["React Frontend
+HTTPS
+Secure Tokens"]
+end
+
+subgraph Backend
+API["FastAPI API"]
+JWT["JWT Authentication"]
+RBAC["Role-Based Access Control"]
+Audit["Audit Logging"]
+end
+
+subgraph AWS
+KMS["AWS KMS
+AES-256"]
+S3["AWS S3
+Encrypted Storage"]
+Trail["CloudTrail"]
+Watch["CloudWatch"]
+end
+
+subgraph Database
+Mongo["MongoDB Atlas"]
+end
+
+Compliance["HIPAA Compliance"]
+
+User --> FE
+FE --> API
+
+API --> JWT
+API --> RBAC
+API --> Audit
+
+API --> S3
+API --> Mongo
+
+KMS --> S3
+
+Trail --> Compliance
+Watch --> Compliance
+S3 --> Compliance
+Mongo --> Compliance
 ```
 
 ### 12.3 Credential Management
@@ -2377,146 +2673,141 @@ DO:
 
 Architecture:
 ```
+ Credential Flow (Secure)  
 
-┌──────────────────────────────────────┐
-│  Credential Flow (Secure)            │
-├──────────────────────────────────────┤
-│                                      │
-│  Frontend (React)                    │
-│  ├─ NO AWS credentials              │
-│  └─ JWT token only                  │
-│       │                              │
-│       ▼                              │
-│  Backend (FastAPI)                   │
-│  ├─ IAM role (EC2/ECS)              │
-│  ├─ Auto-assume role                │
-│  ├─ No explicit credentials         │
-│  └─ Generate pre-signed URLs        │
-│       │                              │
-│       ├─► Pre-signed URL            │
-│       │   └─ Limited scope           │
-│       │   └─ 15 min expiry           │
-│       │   └─ PUT only                │
-│       │                              │
-│       └─► Frontend receives URL      │
-│           (no credentials exposed)   │
-│                                      │
-│  Frontend uses pre-signed URL        │
-│  ├─ PUT chunk to URL                │
-│  └─ No AWS SDK needed               │
-│                                      │
-└──────────────────────────────────────┘
+```
 ```
 
+```mermaid
+flowchart LR
+
+subgraph Client["Frontend (React)"]
+    FE["React Application
+• No AWS Credentials
+• JWT Token Only"]
+end
+
+subgraph Server["Backend (FastAPI)"]
+    API["Authentication & Upload API"]
+    IAM["IAM Role
+(EC2 / ECS)"]
+    URL["Generate Pre-Signed URL
+• PUT Only
+• 15-Minute Expiry
+• Limited Scope"]
+end
+
+subgraph AWS["AWS Services"]
+    S3["AWS S3 Multipart Upload"]
+end
+
+FE -->|"JWT Token"| API
+API --> IAM
+IAM --> URL
+URL -->|"Pre-Signed URL"| FE
+FE -->|"PUT Chunk"| S3
+
+S3 --> SUCCESS["Secure Upload
+No AWS Credentials Exposed"]
+```
 ---
 
 ## 13. DATABASE DESIGN
 
 ### 13.1 MongoDB Schema
 
+```mermaid
+erDiagram
+
+    USERS {
+        string userId PK
+        string email
+        string passwordHash
+        string role
+        string institution
+        string firstName
+        string lastName
+        string licenseNumber
+        int uploadQuota
+        int uploadUsed
+        datetime createdAt
+        datetime updatedAt
+        datetime lastLogin
+        string status
+        boolean mfaEnabled
+    }
+
+    UPLOADS {
+        string uploadId PK
+        string userId FK
+        string fileName
+        long fileSize
+        string fileHash
+        string fileType
+        string status
+        int totalChunks
+        int completedChunks
+        string s3Path
+        string s3ETag
+        string encryptionKey
+        datetime createdAt
+        datetime updatedAt
+        datetime completedAt
+        int uploadDuration
+        boolean checksumValidation
+        string formatValidation
+    }
+
+    CHUNKS {
+        string uploadId FK
+        int chunkNumber PK
+        long startByte
+        long endByte
+        long size
+        string status
+        int s3PartNumber
+        string etag
+        string checksum
+        int retryCount
+        datetime uploadedAt
+        datetime lastRetryAt
+        int duration
+    }
+
+    AUDIT_LOGS {
+        string logId PK
+        string userId FK
+        string uploadId FK
+        datetime timestamp
+        string action
+        string fileName
+        long fileSize
+        string ipAddress
+        string status
+        int statusCode
+    }
+
+    SESSIONS {
+        string sessionId PK
+        string userId FK
+        string uploadId FK
+        int progress
+        datetime lastActivityAt
+        datetime expiresAt
+    }
+
+    USERS ||--o{ UPLOADS : uploads
+
+    UPLOADS ||--|{ CHUNKS : contains
+
+    USERS ||--o{ AUDIT_LOGS : generates
+
+    UPLOADS ||--o{ AUDIT_LOGS : records
+
+    USERS ||--o{ SESSIONS : owns
+
+    UPLOADS ||--o| SESSIONS : resumes
 ```
-Comprehensive Database Schema
-─────────────────────────────
-
-db.uploads
-├─ uploadId: String (unique) ← Primary key
-├─ userId: String (indexed)
-├─ fileName: String
-├─ fileSize: Number (3GB = 3000000000)
-├─ fileHash: String (SHA256)
-├─ fileType: String ("image/dicom")
-├─ status: String (pending|uploading|completed|failed)
-├─ totalChunks: Number (600)
-├─ completedChunks: Number
-├─ failedChunks: Array<Number> ([])
-├─ s3Path: String ("s3://...")
-├─ s3Etag: String
-├─ encryptionKey: String (KMS ARN)
-├─ createdAt: DateTime
-├─ updatedAt: DateTime
-├─ completedAt: DateTime (null if not done)
-├─ uploadDuration: Number (seconds)
-├─ checksumValidation: Boolean
-├─ formatValidation: String (VALID|INVALID|WARNING)
-└─ Indexes:
-   ├─ userId (frequent queries)
-   ├─ createdAt (sort by date)
-   └─ status (filter by status)
-
-db.chunks
-├─ chunkNumber: Number (1-600) ← Primary key (composite)
-├─ uploadId: String ← Primary key (composite)
-├─ startByte: Number (0)
-├─ endByte: Number (5242880)
-├─ size: Number (5242880)
-├─ status: String (completed|failed)
-├─ s3PartNumber: Number (1-600)
-├─ etag: String (S3 part ETag)
-├─ checksum: String (MD5)
-├─ retryCount: Number
-├─ lastRetryAt: DateTime
-├─ uploadedAt: DateTime
-├─ duration: Number (seconds)
-└─ Indexes:
-   ├─ uploadId
-   └─ status
-
-db.users
-├─ userId: String (unique) ← Primary key
-├─ email: String (unique)
-├─ passwordHash: String (bcrypt)
-├─ role: String (radiologist|patient|admin)
-├─ institution: String
-├─ firstName: String
-├─ lastName: String
-├─ licenseNumber: String (optional)
-├─ permissions: Array<String>
-├─ uploadQuota: Number (100GB)
-├─ uploadUsed: Number
-├─ createdAt: DateTime
-├─ updatedAt: DateTime
-├─ lastLogin: DateTime
-├─ status: String (active|inactive|suspended)
-├─ mfaEnabled: Boolean
-├─ mfaSecret: String (encrypted)
-└─ Indexes:
-   ├─ email
-   └─ institution
-
-db.audit_logs
-├─ logId: String (unique) ← Primary key
-├─ timestamp: DateTime
-├─ userId: String (indexed)
-├─ action: String (upload_initiated|chunk_uploaded|...)
-├─ uploadId: String
-├─ fileName: String
-├─ fileSize: Number
-├─ ipAddress: String
-├─ userAgent: String
-├─ status: String (success|failure)
-├─ statusCode: Number
-├─ errorMessage: String (if failed)
-├─ details: Object
-│  ├─ chunks: Number
-│  ├─ duration: Number
-│  └─ bandwidth: Number (Mbps)
-└─ Indexes:
-   ├─ userId
-   ├─ timestamp
-   └─ action
-
-db.sessions
-├─ sessionId: String (unique) ← Primary key
-├─ userId: String (indexed)
-├─ uploadId: String
-├─ progress: Number (600)
-├─ completedChunks: Array<Number>
-├─ failedChunks: Array<Number>
-├─ lastActivityAt: DateTime
-├─ expiresAt: DateTime
-└─ TTL Index: expiresAt (auto-cleanup)
-```
-
 ### 13.2 Data Access Patterns
 
 ```
@@ -2557,6 +2848,41 @@ Pattern 6: Clean expired sessions
   Speed: Periodic cleanup
 ```
 
+```mermaid
+flowchart LR
+
+subgraph Uploads
+Q1["Get Upload Status"]
+Q2["List User Uploads"]
+end
+
+subgraph Chunks
+Q3["Get Failed Chunks"]
+Q4["Update Chunk Status"]
+end
+
+subgraph Audit
+Q5["Search Audit Logs"]
+end
+
+subgraph Sessions
+Q6["TTL Cleanup"]
+end
+
+subgraph Indexes
+I1["uploadId"]
+I2["userId + createdAt"]
+I3["uploadId + status"]
+I4["TTL Index"]
+end
+
+Q1 --> I1
+Q2 --> I2
+Q3 --> I3
+Q4 --> I1
+Q5 --> I2
+Q6 --> I4
+```
 ---
 
 ## 14. IMPLEMENTATION PHASES
@@ -3161,7 +3487,5 @@ This comprehensive documentation covers MediVault's complete architecture, desig
 ---
 
 **Document Version:** 1.0
-**Last Updated:** April 3, 2024
-**Team:** APOGEE MINDS (Marudhu B, Anuraag Rai S, Chandru P, Muthuvel M)
-**Institution:** K. Ramakrishnan College of Engineering
-**Event:** HackXtreme'26
+**Last Updated:** july 5, 2026
+**Team:** APOGEE MINDS (Chandru P)
