@@ -1,8 +1,8 @@
-# MediPack AI: Multi-Agent Package Management & Clinical Ingestion System
+#MediVault_AI: Multi-Agent Package Management & Clinical Ingestion System
 
 > **A secure, resilient medical ingestion portal powered by a Multi-Agent coordination layer and Model Context Protocol (MCP) servers.**
 
-MediPack AI evolved from the MediVault file upload system to provide healthcare organizations with an intelligent, resilient clinical document pipeline. It coordinates multiple specialized AI agents, supports standard Model Context Protocol (MCP) servers, and provides real-time predictive failure telemetry alongside a responsive, modern React dashboard.
+MediVault AI evolved from the MediVault file upload system to provide healthcare organizations with an intelligent, resilient clinical document pipeline. It coordinates multiple specialized AI agents, supports standard Model Context Protocol (MCP) servers, and provides real-time predictive failure telemetry alongside a responsive, modern React dashboard.
 
 ---
 
